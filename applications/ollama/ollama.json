@@ -1,0 +1,93 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-02T15:14:00+00:00",
+    "name": "Ollama",
+    "author": "denpaxcode@gmail.com",
+    "description": "Ollama dengan dukungan LLM lokal (Qwen, LLaMA, Gemma, dll). Otomatis menginstal Ollama, menjalankan server API, dan mengunduh model saat startup.",
+    "features": null,
+    "docker_images": {
+        "Debian": "ghcr.io/parkervcp/yolks:debian",
+        "Ubuntu": "ghcr.io/parkervcp/yolks:ubuntu"
+    },
+    "file_denylist": [],
+    "startup": "bash start.sh",
+    "config": {
+        "files": "{}",
+        "startup": "{\r\n    \"done\": \"Listening on\"\r\n}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\nset -e\n\n# 1. Instalasi dependensi sistem\napt-get update -y\napt-get install -y curl ca-certificates tar zstd\n\nINSTALL_DIR=\"/mnt/server\"\nARCHIVE_FILE=\"${INSTALL_DIR}/ollama.tar.zst\"\nTARGET_DIR=\"${INSTALL_DIR}/ollama\"\n\nmkdir -p \"$INSTALL_DIR\"\ncd \"$INSTALL_DIR\"\n\n# 2. Deteksi arsitektur sistem\ncase \"$(uname -m)\" in\n    x86_64|amd64) OLLAMA_ARCH=\"amd64\" ;;\n    aarch64|arm64) OLLAMA_ARCH=\"arm64\" ;;\n    *) echo \"[ERROR] Arsitektur tidak didukung: $(uname -m)\"; exit 1 ;;\nesac\n\ncheck_disk_space() {\n    echo \"=== Kapasitas Penyimpanan Tersedia ===\"\n    df -h \"$INSTALL_DIR\"\n}\n\ncheck_disk_space\n\n# 3. Unduh biner Ollama (dengan fallback ke GitHub)\necho \"[INFO] Mengunduh Ollama (${OLLAMA_ARCH})...\"\nPRIMARY_URL=\"https://ollama.com/download/ollama-linux-${OLLAMA_ARCH}.tar.zst\"\nMIRROR_URL=\"https://github.com/ollama/ollama/releases/latest/download/ollama-linux-${OLLAMA_ARCH}.tar.zst\"\n\nif ! curl -fSL --progress-bar -o \"$ARCHIVE_FILE\" \"$PRIMARY_URL\"; then\n    echo \"[WARN] Sumber utama gagal, beralih ke mirror GitHub...\"\n    if ! curl -fSL --progress-bar -o \"$ARCHIVE_FILE\" \"$MIRROR_URL\"; then\n        echo \"[ERROR] Gagal mengunduh arsip Ollama.\"\n        check_disk_space\n        exit 1\n    fi\nfi\n\nif [ ! -s \"$ARCHIVE_FILE\" ]; then\n    echo \"[ERROR] File unduhan kosong atau korup.\"\n    check_disk_space\n    exit 1\nfi\n\necho \"[INFO] Ukuran file terunduh: $(du -h \"$ARCHIVE_FILE\" | cut -f1)\"\n\n# 4. Ekstraksi arsip\necho \"[INFO] Mengekstrak Ollama...\"\nmkdir -p \"$TARGET_DIR\"\nif ! zstd -d -c \"$ARCHIVE_FILE\" | tar -xf - -C \"$TARGET_DIR\"; then\n    echo \"[ERROR] Ekstraksi gagal. Kemungkinan kapasitas disk server penuh.\"\n    check_disk_space\n    exit 1\nfi\nrm -f \"$ARCHIVE_FILE\"\n\n# 5. Validasi hasil instalasi\nif [ ! -f \"${TARGET_DIR}/bin/ollama\" ] || [ ! -d \"${TARGET_DIR}/lib/ollama\" ] || [ -z \"$(ls -A \"${TARGET_DIR}/lib/ollama\" 2>/dev/null)\" ]; then\n    echo \"[ERROR] Instalasi Ollama tidak lengkap (bin/ollama atau lib/ollama hilang).\"\n    check_disk_space\n    exit 1\nfi\n\nchmod +x \"${TARGET_DIR}/bin/ollama\"\necho \"[INFO] Ollama berhasil diinstal. Total ukuran: $(du -sh \"$TARGET_DIR\" | cut -f1)\"\n\n# 6. Buat skrip startup (start.sh)\ncat <<'EOF' > /mnt/server/start.sh\n#!/bin/bash\n\nexport PATH=\"/home/container/ollama/bin:$PATH\"\nexport LD_LIBRARY_PATH=\"/home/container/ollama/lib:/home/container/ollama/lib/ollama:$LD_LIBRARY_PATH\"\nexport OLLAMA_HOST=\"0.0.0.0:${SERVER_PORT}\"\nexport OLLAMA_MODELS=\"/home/container/models\"\n\n# Terapkan variabel opsional jika diisi pada panel\n[ -n \"${CONTEXT_LENGTH}\" ] && export OLLAMA_CONTEXT_LENGTH=\"${CONTEXT_LENGTH}\"\n[ -n \"${KEEP_ALIVE}\" ] && export OLLAMA_KEEP_ALIVE=\"${KEEP_ALIVE}\"\n[ -n \"${NUM_PARALLEL}\" ] && export OLLAMA_NUM_PARALLEL=\"${NUM_PARALLEL}\"\n[ -n \"${MAX_LOADED_MODELS}\" ] && export OLLAMA_MAX_LOADED_MODELS=\"${MAX_LOADED_MODELS}\"\n[ -n \"${KV_CACHE_TYPE}\" ] && export OLLAMA_KV_CACHE_TYPE=\"${KV_CACHE_TYPE}\"\n\nmkdir -p \"$OLLAMA_MODELS\"\n\necho \"========================================\"\necho \"         Konfigurasi Server Ollama      \"\necho \"========================================\"\necho \"Context Length    : ${OLLAMA_CONTEXT_LENGTH:-model default}\"\necho \"Keep Alive        : ${OLLAMA_KEEP_ALIVE:-5m (default)}\"\necho \"Num Parallel      : ${OLLAMA_NUM_PARALLEL:-1 (default)}\"\necho \"Max Loaded Models : ${OLLAMA_MAX_LOADED_MODELS:-1 (default)}\"\necho \"KV Cache Type     : ${OLLAMA_KV_CACHE_TYPE:-f16 (default)}\"\necho \"========================================\"\n\necho \"[INFO] Menjalankan server Ollama pada port ${SERVER_PORT}...\"\n/home/container/ollama/bin/ollama serve &\nSERVE_PID=$!\n\n# Tunggu hingga API server siap menerima koneksi\nuntil curl -s \"http://127.0.0.1:${SERVER_PORT}/api/tags\" > /dev/null 2>&1; do\n    sleep 1\ndone\n\necho \"[INFO] Memuat/mengunduh model: ${MODEL_NAME}\"\n/home/container/ollama/bin/ollama pull \"${MODEL_NAME}\" || echo \"[WARN] Gagal mengunduh model, server tetap berjalan.\"\n\necho \"Listening on ${SERVER_PORT}\"\nwait $SERVE_PID\nEOF\n\nchmod +x /mnt/server/start.sh\necho \"[INFO] Instalasi selesai.\"\n",
+            "container": "debian:bookworm-slim",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Model Name",
+            "description": "Model Ollama yang otomatis diunduh dan dijalankan saat startup (contoh: qwen2.5:3b, llama3.1:8b, gemma2:9b).",
+            "env_variable": "MODEL_NAME",
+            "default_value": "qwen2.5:3b",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:100",
+            "field_type": "text"
+        },
+        {
+            "name": "Context Length",
+            "description": "Batas maksimal token konteks (gabungan prompt + respons). Kosongkan untuk menggunakan default bawaan model (biasanya 4096-8192).",
+            "env_variable": "CONTEXT_LENGTH",
+            "default_value": "16384",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|integer|min:512|max:131072",
+            "field_type": "text"
+        },
+        {
+            "name": "Keep Alive",
+            "description": "Durasi model tetap dimuat di memori setelah permintaan terakhir (contoh: 5m, 30m, 1h). Gunakan -1 agar tidak pernah di-unload, atau 0 untuk langsung di-unload.",
+            "env_variable": "KEEP_ALIVE",
+            "default_value": "30m",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:20",
+            "field_type": "text"
+        },
+        {
+            "name": "Num Parallel",
+            "description": "Jumlah maksimal permintaan paralel yang diproses per model. Nilai lebih tinggi membutuhkan RAM lebih besar. Kosongkan untuk default (1).",
+            "env_variable": "NUM_PARALLEL",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|integer|min:1|max:16",
+            "field_type": "text"
+        },
+        {
+            "name": "Max Loaded Models",
+            "description": "Jumlah maksimal model berbeda yang disimpan di memori secara bersamaan. Kosongkan untuk default (1).",
+            "env_variable": "MAX_LOADED_MODELS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|integer|min:1|max:8",
+            "field_type": "text"
+        },
+        {
+            "name": "KV Cache Type",
+            "description": "Kuantisasi untuk KV cache: f16 (default, paling akurat), q8_0 (~setengah RAM, penurunan kualitas sangat minim), atau q4_0 (paling hemat RAM).",
+            "env_variable": "KV_CACHE_TYPE",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|in:f16,q8_0,q4_0",
+            "field_type": "text"
+        }
+    ]
+}
